@@ -11,7 +11,7 @@
   env.GREET = "devenv";
 
   # https://devenv.sh/packages/
-  packages = [ pkgs.git ];
+  packages = [ pkgs.git pkgs.sqlc ];
 
   # https://devenv.sh/languages/
   languages.go.enable = true;
@@ -46,7 +46,23 @@
   '';
 
   # https://devenv.sh/git-hooks/
-  # git-hooks.hooks.shellcheck.enable = true;
+  scripts.check-sqlc.exec = ''
+    sqlc generate
+    if ! git diff --exit-code --quiet -- internal/db; then
+      echo "sqlc: generated code out of date, rerun 'sqlc generate'"
+      exit 1
+    fi
+  '';
+
+  git-hooks.hooks.sqlc-check = {
+    enable = true;
+    name = "sqlc-generate-check";
+    entry = "check-sqlc";
+    language = "system";
+    pass_filenames = false;
+    # only run when inputs to codegen are touched
+    files = "(^queries/.*\\.sql$|^migrations/.*\\.sql$|^sqlc\\.yaml$|^internal/db/.*\\.go$)";
+  };
 
   # See full reference at https://devenv.sh/reference/options/
 }
