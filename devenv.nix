@@ -47,9 +47,17 @@
 
   # https://devenv.sh/git-hooks/
   scripts.check-sqlc.exec = ''
-    sqlc generate
-    if ! git diff --exit-code --quiet -- internal/db; then
-      echo "sqlc: generated code out of date, rerun 'sqlc generate'"
+    # run only if something relevant is staged (deletions included) —
+    # cannot live in `files`, since pre-commit drops deleted paths
+    if ! git diff --cached --name-only \
+        | grep -qE '(^queries/.*\.sql$|^migrations/.*\.sql$|^sqlc\.yaml$|^internal/db/.*\.go$)'; then
+      exit 0
+    fi
+
+    if ! sqlc diff; then
+      echo ""
+      echo "sqlc: generated code is out of date."
+      echo "      Run 'sqlc generate', then 'git add internal/db/' and recommit."
       exit 1
     fi
   '';
@@ -60,8 +68,7 @@
     entry = "check-sqlc";
     language = "system";
     pass_filenames = false;
-    # only run when inputs to codegen are touched
-    files = "(^queries/.*\\.sql$|^migrations/.*\\.sql$|^sqlc\\.yaml$|^internal/db/.*\\.go$)";
+    always_run = true;
   };
 
   # See full reference at https://devenv.sh/reference/options/
