@@ -47,3 +47,6 @@ CREATE INDEX IF NOT EXISTS idx_sittings_start_time ON sitting(start_time);
 CREATE INDEX idx_board_sync		ON board(last_write_id, id);
 CREATE INDEX idx_snippet_sync	ON snippet(last_write_id, id);
 CREATE INDEX idx_sitting_sync	ON sitting(last_write_id, id);
+
+-- Seed the first sync_state index
+INSERT INTO sync_state (id, last_write_id) VALUES (1, 0);
