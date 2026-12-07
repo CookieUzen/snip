@@ -51,7 +51,7 @@ RETURNING id, last_write_id, snippet_id, start_time, end_time, archived
 `
 
 type SetSittingArchivedParams struct {
-	Archived    bool
+	Archived    int64
 	LastWriteID int64
 	ID          int64
 }

@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE sync_state (
 	id				INTEGER PRIMARY KEY CHECK (id = 1),	-- should only be one
 	last_write_id	INT NOT NULL DEFAULT 0
@@ -7,7 +8,7 @@ CREATE TABLE board (
 	id				INTEGER PRIMARY KEY,
 	last_write_id	INT NOT NULL,
 	name			TEXT NOT NULL,
-	archived		BOOLEAN NOT NULL DEFAULT false
+	archived		INT NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
 ) STRICT;
 
 CREATE TABLE snippet (
@@ -15,11 +16,11 @@ CREATE TABLE snippet (
 	last_write_id		INT NOT NULL,
 	parent_id			INT REFERENCES snippet(id),
 	name				TEXT NOT NULL,
-	repeating			BOOLEAN NOT NULL DEFAULT false,
+	repeating			INT NOT NULL DEFAULT 0 CHECK (repeating IN (0, 1)),
 	board_id			INT REFERENCES board(id),
 
 	finish_sitting_id	INT REFERENCES sitting(id),
-	archived			BOOLEAN NOT NULL DEFAULT false,
+	archived		INT NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
 
 	created_at			TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??Z'),
 	pinned_date			TEXT CHECK (pinned_date IS NULL OR (date(pinned_date) IS NOT NULL AND date(pinned_date) = pinned_date)),
@@ -32,7 +33,7 @@ CREATE TABLE sitting (
 	snippet_id		INT NOT NULL REFERENCES snippet(id),
 	start_time		TEXT NOT NULL CHECK (start_time GLOB '????-??-??T??:??:??Z'),
 	end_time		TEXT NOT NULL CHECK (end_time GLOB '????-??-??T??:??:??Z'),
-	archived		BOOLEAN NOT NULL DEFAULT false
+	archived		INT NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
 ) STRICT;
 
 --- index for queries

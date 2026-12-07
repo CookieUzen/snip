@@ -33,7 +33,7 @@ type CreateSnippetParams struct {
 	PinnedDate  sql.NullString
 	ParentID    sql.NullInt64
 	BoardID     sql.NullInt64
-	Repeating   bool
+	Repeating   int64
 }
 
 func (q *Queries) CreateSnippet(ctx context.Context, arg CreateSnippetParams) (Snippet, error) {
@@ -107,7 +107,7 @@ RETURNING id, last_write_id, parent_id, name, repeating, board_id, finish_sittin
 `
 
 type SetSnippetArchivedParams struct {
-	Archived    bool
+	Archived    int64
 	LastWriteID int64
 	ID          int64
 }
@@ -310,7 +310,7 @@ RETURNING id, last_write_id, parent_id, name, repeating, board_id, finish_sittin
 `
 
 type SetSnippetRepeatingParams struct {
-	Repeating   bool
+	Repeating   int64
 	LastWriteID int64
 	ID          int64
 }

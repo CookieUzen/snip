@@ -12,7 +12,7 @@ type Board struct {
 	ID          int64
 	LastWriteID int64
 	Name        string
-	Archived    bool
+	Archived    int64
 }
 
 type Sitting struct {
@@ -21,7 +21,7 @@ type Sitting struct {
 	SnippetID   int64
 	StartTime   string
 	EndTime     string
-	Archived    bool
+	Archived    int64
 }
 
 type Snippet struct {
@@ -29,10 +29,10 @@ type Snippet struct {
 	LastWriteID     int64
 	ParentID        sql.NullInt64
 	Name            string
-	Repeating       bool
+	Repeating       int64
 	BoardID         sql.NullInt64
 	FinishSittingID sql.NullInt64
-	Archived        bool
+	Archived        int64
 	CreatedAt       string
 	PinnedDate      sql.NullString
 	DueDate         sql.NullString

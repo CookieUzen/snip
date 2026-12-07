@@ -41,7 +41,7 @@ RETURNING id, last_write_id, name, archived
 `
 
 type SetBoardArchivedParams struct {
-	Archived    bool
+	Archived    int64
 	LastWriteID int64
 	ID          int64
 }
