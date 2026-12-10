@@ -97,10 +97,37 @@ sitting:  id (INTEGER PK), snippet_id (INT NOT NULL),
    insert sitting, update the pointer. SQLite never validates FK targets
    at CREATE time (only on writes), so the forward reference in the
    migration is harmless; no deferred pragmas needed for inserts.
-5. **Freeze matrix** — TODO, must be settled before the store layer:
-   - finished snippet: fully frozen (no rename, no re-pin, no new sittings).
-   - archived snippet: ??? (reversible — but rename/re-pin allowed?)
-   - active snippet: everything editable.
+5. **Freeze matrix — settled** (store layer enforces in Go, not SQL):
+   - **Archived dominates.** While a snippet is archived, exactly one
+     operation is allowed: **restore (unarchive)**. Everything else —
+     rename, re-pin, due date, board move, parent move, finish,
+     unfinish, new sittings, and archive/restore of its sittings — is
+     frozen. Archive is a state that outranks finished/active, not a
+     modifier stacked on them. Anything else you want to do to an
+     archived snippet happens after restoring it.
+   - **finished snippet**: rename ✗, re-pin ✗, due date ✗, parent move ✗
+     (parent is part of the ledger — for repeating snippets it records
+     the chain), finish is undone only via unfinish. Board move ✓
+     (board is filing, like tags — moving between folders doesn't
+     rewrite history). New sittings ✗.
+   - **active snippet**: everything editable.
+   - **Sittings freeze with their snippet, not with the world.** A
+     sitting's own archive/restore stays available for sittings of
+     active and finished snippets (accidental-start recovery); it
+     freezes only when the owning snippet is archived.
+   - Archiving a finished snippet is allowed (that is the normal path
+     into the archived state).
+
+   |             | rename | re-pin | due date | board move | parent move | archive/restore | finish/unfinish | new sitting |
+   |-------------|--------|--------|----------|------------|-------------|-----------------|-----------------|-------------|
+   | **active**  | ✓      | ✓      | ✓        | ✓          | ✓           | ✓ (archive)     | ✓               | ✓           |
+   | **finished**| ✗      | ✗      | ✗        | ✓          | ✗           | ✓ (archive)     | unfinish only   | ✗           |
+   | **archived**| ✗      | ✗      | ✗        | ✗          | ✗           | ✓ (restore ONLY)| ✗               | ✗           |
+
+   Enforcement in the store layer is two orthogonal checks, not a
+   2×8 table: (1) `if snippet.archived && op != restore → error`, as a
+   gate in front of every snippet op; (2) the finished-freeze checks
+   underneath, which only ever see active/finished snippets.
 6. **`repeating` is a client hint only.** The server stores it, never acts
    on it. The client decides: on finishing a repeating snippet, spawn a
    fresh snippet (same name, `parent_id` → the old one) and keep going.

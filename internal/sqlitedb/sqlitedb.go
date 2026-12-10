@@ -11,7 +11,7 @@ import (
 	"snip/migrations"
 )
 
-func connectDB(path string) (*sql.DB, error) {
+func ConnectDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)
 	if err!= nil {
 		return nil, fmt.Errorf("open: %w", err)

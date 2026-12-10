@@ -9,7 +9,7 @@ import (
 func TestOpenMigrateBasic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 
-	db, err := connectDB(path)
+	db, err := ConnectDB(path)
 	if err != nil {
 		t.Fatalf("first open: %v", err)
 	}
@@ -23,7 +23,7 @@ func TestOpenMigrateBasic(t *testing.T) {
 
 	// Test second open
 
-	db, err = connectDB(path)
+	db, err = ConnectDB(path)
 	if err != nil {
 		t.Fatalf("second open: %v", err)
 	}
