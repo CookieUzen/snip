@@ -71,5 +71,12 @@
     always_run = true;
   };
 
+  git-hooks.hooks.gofmt ={
+    enable = true;
+    files = "\.go$";
+  };
+
+  git-hooks.hooks.govet.enable = true;
+
   # See full reference at https://devenv.sh/reference/options/
 }
