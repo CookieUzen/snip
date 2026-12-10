@@ -40,30 +40,49 @@ func FormatDate(t time.Time) string {
 	return t.Format("2006-01-02")
 }
 
-func (s *Store) CreateSnippet(ctx context.Context, params db.CreateSnippetParams) (db.Snippet, error) {
+func (s *Store) write(ctx context.Context, fn func(q *db.Queries, lastWriteID int64) error) error {
 	tx, err := s.conn.BeginTx(ctx, nil) // guarantee atomic
 	if err != nil {
-		return db.Snippet{}, fmt.Errorf("create snippet: begin tx: %w", err)
+		return fmt.Errorf("write: begin tx: %w", err)
 	}
-	defer tx.Rollback() // no-operation if failure
 
-	q := s.q.WithTx(tx) // transaction query
+	defer tx.Rollback() // do nothing if transaction goes through, rollback if borked
+
+	q := s.q.WithTx(tx) // create transaction query
 
 	lastWriteID, err := q.BumpLastWriteID(ctx)
 	if err != nil {
-		return db.Snippet{}, fmt.Errorf("create snippet: bump last_write_id: %w", err)
+		return fmt.Errorf("write: bump last_write_id: %w", err)
 	}
 
-	params.LastWriteID = lastWriteID
-	params.CreatedAt = FormatTimestamp(s.now())
-
-	snippet, err := q.CreateSnippet(ctx, params)
-	if err != nil {
-		return db.Snippet{}, fmt.Errorf("create snippet: %w", err)
+	if err := fn(q, lastWriteID); err != nil {
+		return err // closures wrap their own errors
 	}
 
 	if err := tx.Commit(); err != nil {
-		return db.Snippet{}, fmt.Errorf("create snippet: commit: %w", err)
+		return fmt.Errorf("write: commit: %w", err)
+	}
+
+	return nil // all good!
+}
+
+func (s *Store) CreateSnippet(ctx context.Context, params db.CreateSnippetParams) (db.Snippet, error) {
+	var snippet db.Snippet
+
+	createSnippetTX := func(q *db.Queries, lastWriteID int64) error {
+		params.LastWriteID = lastWriteID
+		params.CreatedAt = FormatTimestamp(s.now())
+
+		snip, err := q.CreateSnippet(ctx, params)
+		if err != nil {
+			return fmt.Errorf("create snippet: %w", err)
+		}
+		snippet = snip
+		return nil
+	}
+
+	if err := s.write(ctx, createSnippetTX); err != nil {
+		return db.Snippet{}, err // already wrapped by write/createSnippetTX
 	}
 
 	return snippet, nil
