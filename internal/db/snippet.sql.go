@@ -98,6 +98,31 @@ func (q *Queries) FinishSnippet(ctx context.Context, arg FinishSnippetParams) (S
 	return i, err
 }
 
+const getSnippet = `-- name: GetSnippet :one
+SELECT id, last_write_id, parent_id, name, repeating, board_id, finish_sitting_id, archived, created_at, pinned_date, due_date
+FROM snippet
+WHERE id = ?1
+`
+
+func (q *Queries) GetSnippet(ctx context.Context, id int64) (Snippet, error) {
+	row := q.db.QueryRowContext(ctx, getSnippet, id)
+	var i Snippet
+	err := row.Scan(
+		&i.ID,
+		&i.LastWriteID,
+		&i.ParentID,
+		&i.Name,
+		&i.Repeating,
+		&i.BoardID,
+		&i.FinishSittingID,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.PinnedDate,
+		&i.DueDate,
+	)
+	return i, err
+}
+
 const setSnippetArchived = `-- name: SetSnippetArchived :one
 UPDATE snippet
 SET archived = ?1,
@@ -317,6 +342,38 @@ type SetSnippetRepeatingParams struct {
 
 func (q *Queries) SetSnippetRepeating(ctx context.Context, arg SetSnippetRepeatingParams) (Snippet, error) {
 	row := q.db.QueryRowContext(ctx, setSnippetRepeating, arg.Repeating, arg.LastWriteID, arg.ID)
+	var i Snippet
+	err := row.Scan(
+		&i.ID,
+		&i.LastWriteID,
+		&i.ParentID,
+		&i.Name,
+		&i.Repeating,
+		&i.BoardID,
+		&i.FinishSittingID,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.PinnedDate,
+		&i.DueDate,
+	)
+	return i, err
+}
+
+const unfinishSnippet = `-- name: UnfinishSnippet :one
+UPDATE snippet
+SET finish_sitting_id = NULL,
+	last_write_id = ?1
+WHERE id = ?2
+RETURNING id, last_write_id, parent_id, name, repeating, board_id, finish_sitting_id, archived, created_at, pinned_date, due_date
+`
+
+type UnfinishSnippetParams struct {
+	LastWriteID int64
+	ID          int64
+}
+
+func (q *Queries) UnfinishSnippet(ctx context.Context, arg UnfinishSnippetParams) (Snippet, error) {
+	row := q.db.QueryRowContext(ctx, unfinishSnippet, arg.LastWriteID, arg.ID)
 	var i Snippet
 	err := row.Scan(
 		&i.ID,

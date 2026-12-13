@@ -11,7 +11,7 @@
   env.GREET = "devenv";
 
   # https://devenv.sh/packages/
-  packages = [ pkgs.git pkgs.sqlc ];
+  packages = [ pkgs.git pkgs.sqlc pkgs.gofumpt ];
 
   # https://devenv.sh/languages/
   languages.go.enable = true;
@@ -71,9 +71,16 @@
     always_run = true;
   };
 
-  git-hooks.hooks.gofmt ={
+  # gofumpt is a stricter gofmt — replaces the default gofmt hook so
+  # committed Go is formatted to a consistent, opinionated style.
+  git-hooks.hooks.gofmt.enable = false;
+
+  git-hooks.hooks.gofumpt = {
     enable = true;
+    name = "gofumpt";
+    entry = "gofumpt -l";
     files = "\.go$";
+    pass_filenames = true;
   };
 
   git-hooks.hooks.govet.enable = true;

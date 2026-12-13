@@ -66,6 +66,37 @@ func (s *Store) write(ctx context.Context, fn func(q *db.Queries, lastWriteID in
 	return nil // all good!
 }
 
+func (s *Store) writeSnippet(ctx context.Context, id int64, operation op, action func(q *db.Queries, lastWriteID int64) error) error {
+	runnerInTX := func(q *db.Queries, lastWriteID int64) error {
+		// Get the snippet to operate on
+		snippet, err := q.GetSnippet(ctx, id)
+		if err != nil {
+			return fmt.Errorf("%s: load snippet %d: %w", operation, id, err)
+		}
+
+		// Create the closure to run our action function
+		fn := func() error {
+			return action(q, lastWriteID) // give the action function what it needs
+		}
+
+		// now we ask guard if this is legal or not
+		return guard(snippet, operation, fn) // chuck the error up the chain
+	}
+
+	return s.write(ctx, runnerInTX) // handoff to s.write
+}
+
+// Fetches a snippet based on id
+// returns sql.ErrNoRows if not found
+func (s *Store) GetSnippet(ctx context.Context, id int64) (db.Snippet, error) {
+	snip, err := s.q.GetSnippet(ctx, id)
+	if err != nil {
+		return db.Snippet{}, fmt.Errorf("get snippet: %w", err)
+	}
+
+	return snip, nil
+}
+
 func (s *Store) CreateSnippet(ctx context.Context, params db.CreateSnippetParams) (db.Snippet, error) {
 	var snippet db.Snippet
 
@@ -86,4 +117,48 @@ func (s *Store) CreateSnippet(ctx context.Context, params db.CreateSnippetParams
 	}
 
 	return snippet, nil
+}
+
+func (s *Store) FinishSnippet(ctx context.Context, snippetID int64, sittingID int64) (db.Snippet, error) {
+	var finishedSnippet db.Snippet
+
+	actionFn := func(q *db.Queries, lastWriteID int64) error {
+		if err := validateFinishSitting(ctx, q, snippetID, sittingID); err != nil {
+			return err
+		}
+
+		row, err := q.FinishSnippet(ctx, db.FinishSnippetParams{
+			SittingID:   sql.NullInt64{Int64: sittingID, Valid: true},
+			LastWriteID: lastWriteID,
+			ID:          snippetID,
+		})
+		if err != nil {
+			finishedSnippet = db.Snippet{}
+			return err
+		}
+
+		finishedSnippet = row
+		return nil
+	}
+
+	return finishedSnippet, s.writeSnippet(ctx, snippetID, opFinish, actionFn)
+}
+
+func (s *Store) UnfinishSnippet(ctx context.Context, snippetID int64) (db.Snippet, error) {
+	var unfinishedSnippet db.Snippet
+
+	actionFn := func(q *db.Queries, lastWriteID int64) error {
+		row, err := q.UnfinishSnippet(ctx, db.UnfinishSnippetParams{
+			LastWriteID: lastWriteID,
+			ID:          snippetID,
+		})
+		if err != nil {
+			return err
+		}
+
+		unfinishedSnippet = row
+		return nil
+	}
+
+	return unfinishedSnippet, s.writeSnippet(ctx, snippetID, opUnfinish, actionFn)
 }

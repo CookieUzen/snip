@@ -13,14 +13,14 @@ import (
 
 func ConnectDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)
-	if err!= nil {
+	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
 	}
 
-	for _, pragma := range []string {
+	for _, pragma := range []string{
 		"PRAGMA journal_mode = WAL;",
 		"PRAGMA foreign_keys = ON;",
-	}{
+	} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("%s: %w", pragma, err)

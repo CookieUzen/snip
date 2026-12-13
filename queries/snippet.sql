@@ -12,6 +12,11 @@ VALUES (
 )
 RETURNING *;
 
+-- name: GetSnippet :one
+SELECT *
+FROM snippet
+WHERE id = sqlc.arg('id');
+
 -- name: SetSnippetName :one
 UPDATE snippet
 SET name = sqlc.arg('name'),
@@ -70,6 +75,13 @@ RETURNING *;
 -- Mark finished by linking the finishing sitting.
 UPDATE snippet
 SET finish_sitting_id = sqlc.arg('sitting_id'),
+	last_write_id = sqlc.arg('last_write_id')
+WHERE id = sqlc.arg('id')
+RETURNING *;
+
+-- name: UnfinishSnippet :one
+UPDATE snippet
+SET finish_sitting_id = NULL,
 	last_write_id = sqlc.arg('last_write_id')
 WHERE id = sqlc.arg('id')
 RETURNING *;

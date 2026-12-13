@@ -42,6 +42,26 @@ func (q *Queries) CreateSitting(ctx context.Context, arg CreateSittingParams) (S
 	return i, err
 }
 
+const getSitting = `-- name: GetSitting :one
+SELECT id, last_write_id, snippet_id, start_time, end_time, archived
+FROM sitting
+WHERE id = ?1
+`
+
+func (q *Queries) GetSitting(ctx context.Context, id int64) (Sitting, error) {
+	row := q.db.QueryRowContext(ctx, getSitting, id)
+	var i Sitting
+	err := row.Scan(
+		&i.ID,
+		&i.LastWriteID,
+		&i.SnippetID,
+		&i.StartTime,
+		&i.EndTime,
+		&i.Archived,
+	)
+	return i, err
+}
+
 const setSittingArchived = `-- name: SetSittingArchived :one
 UPDATE sitting
 SET archived = ?1,

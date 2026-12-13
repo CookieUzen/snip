@@ -11,3 +11,8 @@ SET archived = sqlc.arg('archived'),
 	last_write_id = sqlc.arg('last_write_id')
 WHERE id = sqlc.arg('id')
 RETURNING *;
+
+-- name: GetSitting :one
+SELECT *
+FROM sitting
+WHERE id = sqlc.arg('id');
