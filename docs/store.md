@@ -1,7 +1,7 @@
 # Store layer — design & handoff
 
 *Where the store is, what it learned, and what's next. Companion to design.md —
-vocabulary there is frozen here too. Last updated: after the atomic-write executor.*
+vocabulary there is frozen here too. Last updated: after the guarded write door + first setters.*
 
 ## What exists (internal/store/store.go)
 
@@ -74,6 +74,12 @@ caller can bypass the bump or the guards), floor = SQLite (FKs, STRICT).
 - **db-native types for now** (`db.CreateSnippetParams` in/out);
   domain wrapper types are a deliberate later decision, triggered by
   handlers pattern-matching on `int64` bools or `.Valid` fields.
+- **Nullable column setters take `sql.Null*`, never a bare `int64`/`string`.**
+  `SetSnippetParent` / `SetSnippetBoard` take `sql.NullInt64` (nil = unset:
+  move to root / boardless); `SetSnippetPinnedDate` / `SetSnippetDueDate`
+  take `sql.NullString` (nil = clear). A bare `int64`/`string` cannot
+  represent “clear”, so giving up `sql.Null*` would silently drop the
+  ability to unset the field — settled *not* to do that.
 - **Setters return `error` only.** The row comes back but nobody wants it.
 - **`s` is the receiver — don't shadow it.** Query results get names
   like `row`/`snip`, never `s`.

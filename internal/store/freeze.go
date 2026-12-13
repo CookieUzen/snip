@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"snip/internal/db"
@@ -80,8 +82,8 @@ func allowed(snip db.Snippet, o op) bool {
 // user why the op was refused.
 func guard(snip db.Snippet, o op, action func() error) error {
 	if !allowed(snip, o) { // Check if the action is illegal
-		return fmt.Errorf("%s: frozen on snippet (archived=%v, finished=%v)",
-			o, snip.Archived != 0, snip.FinishSittingID.Valid)
+		return fmt.Errorf("%s: %w (archived=%v, finished=%v)",
+			o, ErrFrozen, snip.Archived != 0, snip.FinishSittingID.Valid)
 	}
 	return action() // run the actual function if it's not illegal
 	// values returned pass through closure, guard only return error
@@ -94,12 +96,49 @@ func guard(snip db.Snippet, o op, action func() error) error {
 // exists, not that it belongs to this snippet.
 func validateFinishSitting(ctx context.Context, q *db.Queries, snippetID, sittingID int64) error {
 	sitting, err := q.GetSitting(ctx, sittingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("finish: sitting %d: %w", sittingID, ErrNotFound)
+	}
 	if err != nil {
 		return fmt.Errorf("finish: load sitting %d: %w", sittingID, err)
 	}
 	if sitting.SnippetID != snippetID {
-		return fmt.Errorf("finish: sitting %d belongs to snippet %d, not %d",
-			sittingID, sitting.SnippetID, snippetID)
+		return fmt.Errorf("finish: sitting %d belongs to snippet %d, not %d: %w",
+			sittingID, sitting.SnippetID, snippetID, ErrSittingMismatch)
 	}
 	return nil
+}
+
+// validateParentMove ensures reparenting does not create a cycle: if the new
+// parent is (or is an ancestor of) the snippet being moved, walking up the
+// parent chain from that parent would reach the snippet itself. A nil parent
+// (move to root) is always safe, as is a self-parent (FK rejects that anyway,
+// but we refuse it with a clear error first).
+func validateParentMove(ctx context.Context, q *db.Queries, snippetID int64, parentID sql.NullInt64) error {
+	if !parentID.Valid {
+		return nil // moving to root: impossible to create a cycle
+	}
+	if parentID.Int64 == snippetID {
+		return fmt.Errorf("set snippet parent: %w", ErrWouldCreateCycle)
+	}
+
+	// Walk up from the new parent; reaching snippetID means it is a descendant
+	// of the proposed parent -> cycle.
+	anchor := parentID.Int64
+	for {
+		parent, err := q.GetSnippet(ctx, anchor)
+		if err != nil {
+			return fmt.Errorf("set snippet parent: load snippet %d: %w", anchor, err)
+		}
+
+		if !parent.ParentID.Valid {
+			return nil // reached a root: no cycle
+		}
+
+		// keep looping up
+		anchor = parent.ParentID.Int64
+		if anchor == snippetID {
+			return fmt.Errorf("set snippet parent: %w", ErrWouldCreateCycle)
+		}
+	}
 }
