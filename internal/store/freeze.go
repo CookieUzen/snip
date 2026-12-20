@@ -32,6 +32,10 @@ const (
 // pure bit-toggles (direction only); everything else is subject to the
 // archived dominance barrier, then the finished-freeze.
 //
+// The matrix governs *changes*: a redundant op (target value already holds)
+// is caught by the door's unchanged check before the matrix is ever
+// consulted, so allowed never sees one — this stays literally the §5 table.
+//
 // Freeze matrix:
 //
 //	|             | rename | pin | due date | board move | parent move | archive/unarchive | finish/unfinish | new sitting |

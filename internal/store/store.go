@@ -3,9 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
-	"errors"
 
 	"snip/internal/db"
 	"snip/internal/sqlitedb"
@@ -64,10 +64,15 @@ func normalizeDate(d sql.NullString) (sql.NullString, error) {
 	return sql.NullString{String: FormatDate(t), Valid: true}, nil
 }
 
-// write opens a transaction, bumps the last_write_id cursor, runs fn with the
-// tx-bound runner and the fresh cursor value, then commits. Every write path
-// goes through here so the bump and the changed rows commit atomically.
-func (s *Store) write(ctx context.Context, fn func(q *db.Queries, lastWriteID int64) error) error {
+// write opens a transaction, runs fn with the tx-bound runner, then commits.
+// Every write path goes through here so its statements commit atomically.
+//
+// write is deliberately JUST the transaction part — it does not bump
+// last_write_id. The bump happens where the decision to write happens:
+// writeSnippet bumps only after its no-op check and freeze guard pass,
+// CreateSnippet bumps inside its own closure. A closure that finds nothing
+// to do simply doesn't bump, so its commit contains nothing but the read.
+func (s *Store) write(ctx context.Context, fn func(q *db.Queries) error) error {
 	tx, err := s.conn.BeginTx(ctx, nil) // guarantee atomic
 	if err != nil {
 		return fmt.Errorf("write: begin tx: %w", err)
@@ -77,12 +82,7 @@ func (s *Store) write(ctx context.Context, fn func(q *db.Queries, lastWriteID in
 
 	q := s.q.WithTx(tx) // create transaction query
 
-	lastWriteID, err := q.BumpLastWriteID(ctx)
-	if err != nil {
-		return fmt.Errorf("write: bump last_write_id: %w", err)
-	}
-
-	if err := fn(q, lastWriteID); err != nil {
+	if err := fn(q); err != nil {
 		return err // closures wrap their own errors
 	}
 
@@ -94,26 +94,52 @@ func (s *Store) write(ctx context.Context, fn func(q *db.Queries, lastWriteID in
 }
 
 // writeSnippet is the guarded door for snippet mutations: it opens a write tx,
-// loads the snippet in-tx, and runs action only if operation passes the freeze
-// guard. Snippet setters call this instead of write directly.
-func (s *Store) writeSnippet(ctx context.Context, id int64, operation op, action func(q *db.Queries, lastWriteID int64) error) error {
-	runnerInTX := func(q *db.Queries, lastWriteID int64) error {
+// loads the snippet in-tx, and bumps + runs action only if the operation
+// passes the freeze guard. Snippet setters call this instead of write
+// directly.
+//
+// Idempotency: unchanged(snip) is checked FIRST — before the guard, and
+// before the bump. If the target value already holds, nothing runs: the
+// in-tx row is returned and the tx commits (empty) without ever moving the
+// cursor. A no-op violates nothing, and a redundant op (e.g. the retry of
+// a lost archive response) must not fail.
+func (s *Store) writeSnippet(ctx context.Context, id int64, operation op, unchanged func(snip db.Snippet) bool, action func(q *db.Queries, lastWriteID int64) (db.Snippet, error)) (db.Snippet, error) {
+	var out db.Snippet
+
+	err := s.write(ctx, func(q *db.Queries) error {
 		// Get the snippet to operate on
 		snippet, err := q.GetSnippet(ctx, id)
 		if err != nil {
 			return fmt.Errorf("%s: load snippet %d: %w", operation, id, err)
 		}
 
-		// Create the closure to run our action function
-		fn := func() error {
-			return action(q, lastWriteID) // give the action function what it needs
+		// idempotency: the target value already holds — nothing to change,
+		// nothing to bump
+		if unchanged != nil && unchanged(snippet) {
+			out = snippet
+			return nil
 		}
 
-		// now we ask guard if this is legal or not
-		return guard(snippet, operation, fn) // chuck the error up the chain
+		// now we ask guard whether this is legal; guard runs run() only when
+		// the operation is allowed
+		run := func() error {
+			// the bump lives HERE: only a decided, real change moves the cursor
+			lastWriteID, err := q.BumpLastWriteID(ctx)
+			if err != nil {
+				return fmt.Errorf("%s: bump last_write_id: %w", operation, err)
+			}
+
+			out, err = action(q, lastWriteID)
+			return err
+		}
+
+		return guard(snippet, operation, run) // chuck the error up the chain
+	})
+	if err != nil {
+		return db.Snippet{}, err
 	}
 
-	return s.write(ctx, runnerInTX) // handoff to s.write
+	return out, nil
 }
 
 // GetSnippet fetches a snippet by id. Returns an error wrapping
@@ -135,7 +161,14 @@ func (s *Store) GetSnippet(ctx context.Context, id int64) (db.Snippet, error) {
 func (s *Store) CreateSnippet(ctx context.Context, params db.CreateSnippetParams) (db.Snippet, error) {
 	var snippet db.Snippet
 
-	createSnippetTX := func(q *db.Queries, lastWriteID int64) error {
+	createSnippetTX := func(q *db.Queries) error {
+		// the store owns last_write_id: bump inside the tx so the cursor and
+		// the new row commit together
+		lastWriteID, err := q.BumpLastWriteID(ctx)
+		if err != nil {
+			return fmt.Errorf("bump last_write_id: %w", err)
+		}
+
 		params.LastWriteID = lastWriteID
 		params.CreatedAt = FormatTimestamp(s.now())
 
@@ -155,13 +188,14 @@ func (s *Store) CreateSnippet(ctx context.Context, params db.CreateSnippetParams
 }
 
 // FinishSnippet marks a snippet finished by pointing finish_sitting_id at
-// sittingID, which must belong to that snippet.
+// sittingID, which must belong to that snippet. Idempotent: finishing with
+// the sitting already named is a no-op; a *different* sitting falls through
+// the guard as ErrFrozen (renaming the finishing sitting would rewrite
+// history — invariants.md §2).
 func (s *Store) FinishSnippet(ctx context.Context, snippetID int64, sittingID int64) (db.Snippet, error) {
-	var finishedSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		if err := validateFinishSitting(ctx, q, snippetID, sittingID); err != nil {
-			return err
+			return db.Snippet{}, err
 		}
 
 		row, err := q.FinishSnippet(ctx, db.FinishSnippetParams{
@@ -170,188 +204,194 @@ func (s *Store) FinishSnippet(ctx context.Context, snippetID int64, sittingID in
 			ID:          snippetID,
 		})
 		if err != nil {
-			finishedSnippet = db.Snippet{}
-			return fmt.Errorf("finish snippet: %w", err)
+			return db.Snippet{}, fmt.Errorf("finish snippet: %w", err)
 		}
 
-		finishedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return finishedSnippet, s.writeSnippet(ctx, snippetID, opFinish, actionFn)
+	return s.writeSnippet(ctx, snippetID, opFinish,
+		func(snip db.Snippet) bool {
+			return snip.FinishSittingID.Valid && snip.FinishSittingID.Int64 == sittingID
+		},
+		actionFn)
 }
 
-// UnfinishSnippet clears a snippet's finish_sitting_id
+// UnfinishSnippet clears a snippet's finish_sitting_id. Idempotent: clearing
+// an already-NULL finish pointer is a no-op.
 func (s *Store) UnfinishSnippet(ctx context.Context, snippetID int64) (db.Snippet, error) {
-	var unfinishedSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.UnfinishSnippet(ctx, db.UnfinishSnippetParams{
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("unfinish snippet: %w", err)
+			return db.Snippet{}, fmt.Errorf("unfinish snippet: %w", err)
 		}
 
-		unfinishedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return unfinishedSnippet, s.writeSnippet(ctx, snippetID, opUnfinish, actionFn)
+	return s.writeSnippet(ctx, snippetID, opUnfinish,
+		func(snip db.Snippet) bool { return !snip.FinishSittingID.Valid }, // idempotent: already NULL
+		actionFn)
 }
 
-// ArchiveSnippet flips a snippet into the archived state.
+// ArchiveSnippet flips a snippet into the archived state. Idempotent:
+// archiving an already-archived snippet is a no-op — exactly the
+// lost-response-retry case the no-op door exists for.
 func (s *Store) ArchiveSnippet(ctx context.Context, snippetID int64) (db.Snippet, error) {
-	var archivedSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.SetSnippetArchived(ctx, db.SetSnippetArchivedParams{
 			Archived:    1,
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("archive snippet: %w", err)
+			return db.Snippet{}, fmt.Errorf("archive snippet: %w", err)
 		}
 
-		archivedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return archivedSnippet, s.writeSnippet(ctx, snippetID, opArchive, actionFn)
+	return s.writeSnippet(ctx, snippetID, opArchive,
+		func(snip db.Snippet) bool { return snip.Archived != 0 }, // idempotent: already archived
+		actionFn)
 }
 
-// UnarchiveSnippet flips a snippet out of the archived state.
+// UnarchiveSnippet flips a snippet out of the archived state. Idempotent:
+// unarchiving an already-active snippet is a no-op.
 func (s *Store) UnarchiveSnippet(ctx context.Context, snippetID int64) (db.Snippet, error) {
-	var unarchivedSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.SetSnippetArchived(ctx, db.SetSnippetArchivedParams{
 			Archived:    0,
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("unarchive snippet: %w", err)
+			return db.Snippet{}, fmt.Errorf("unarchive snippet: %w", err)
 		}
 
-		unarchivedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return unarchivedSnippet, s.writeSnippet(ctx, snippetID, opUnarchive, actionFn)
+	return s.writeSnippet(ctx, snippetID, opUnarchive,
+		func(snip db.Snippet) bool { return snip.Archived == 0 }, // idempotent: already active
+		actionFn)
 }
 
-// SetSnippetName renames a snippet.
+// SetSnippetName renames a snippet. Idempotent: renaming to the name already
+// held is a no-op — including on a finished snippet, where a *different* name
+// would be ErrFrozen.
 func (s *Store) SetSnippetName(ctx context.Context, snippetID int64, name string) (db.Snippet, error) {
-	var renamedSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.SetSnippetName(ctx, db.SetSnippetNameParams{
 			Name:        name,
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("set snippet name: %w", err)
+			return db.Snippet{}, fmt.Errorf("set snippet name: %w", err)
 		}
 
-		renamedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return renamedSnippet, s.writeSnippet(ctx, snippetID, opRename, actionFn)
+	return s.writeSnippet(ctx, snippetID, opRename,
+		func(snip db.Snippet) bool { return snip.Name == name }, // idempotent: same name
+		actionFn)
 }
 
 // SetSnippetPinnedDate pins a snippet to a date. Pass pinnedDate as a Valid
 // sql.NullString to set the pin, or an invalid one (zero value) to clear it.
+// Idempotent: pinning to the date already held is a no-op (compared after
+// normalizeDate, so 2025-1-2 and 2025-01-02 agree); a malformed date stays
+// ErrInvalidDate even on a redundant call.
 func (s *Store) SetSnippetPinnedDate(ctx context.Context, snippetID int64, pinnedDate sql.NullString) (db.Snippet, error) {
-	var pinnedSnippet db.Snippet
-
 	// Sanity check the time and reformat
 	normalizedDate, err := normalizeDate(pinnedDate)
 	if err != nil {
 		return db.Snippet{}, err
 	}
 
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.SetSnippetPinnedDate(ctx, db.SetSnippetPinnedDateParams{
 			PinnedDate:  normalizedDate,
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("set snippet pinned date: %w", err)
+			return db.Snippet{}, fmt.Errorf("set snippet pinned date: %w", err)
 		}
 
-		pinnedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return pinnedSnippet, s.writeSnippet(ctx, snippetID, opPin, actionFn)
+	return s.writeSnippet(ctx, snippetID, opPin,
+		func(snip db.Snippet) bool { return snip.PinnedDate == normalizedDate }, // compared after normalizeDate
+		actionFn)
 }
 
 // SetSnippetDueDate sets a snippet's due date. Pass dueDate as a Valid
 // sql.NullString to set it, or an invalid one (zero value) to clear it.
+// Idempotent: setting the date already held is a no-op (compared after
+// normalizeDate); a malformed date stays ErrInvalidDate even on a redundant call.
 func (s *Store) SetSnippetDueDate(ctx context.Context, snippetID int64, dueDate sql.NullString) (db.Snippet, error) {
-	var dueSnippet db.Snippet
-
 	// Sanity check the time and reformat
 	normalizedDate, err := normalizeDate(dueDate)
 	if err != nil {
 		return db.Snippet{}, err
 	}
 
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.SetSnippetDueDate(ctx, db.SetSnippetDueDateParams{
 			DueDate:     normalizedDate,
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("set snippet due date: %w", err)
+			return db.Snippet{}, fmt.Errorf("set snippet due date: %w", err)
 		}
 
-		dueSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return dueSnippet, s.writeSnippet(ctx, snippetID, opDue, actionFn)
+	return s.writeSnippet(ctx, snippetID, opDue,
+		func(snip db.Snippet) bool { return snip.DueDate == normalizedDate }, // compared after normalizeDate
+		actionFn)
 }
 
 // SetSnippetBoard files a snippet onto a board. Pass boardID as a Valid
 // sql.NullInt64 to set it, or an invalid one (zero value) to move the
-// snippet boardless.
+// snippet boardless. Idempotent: filing onto the board already held is a
+// no-op (board is legal even on finished snippets — same-board is a no-op there too).
 func (s *Store) SetSnippetBoard(ctx context.Context, snippetID int64, boardID sql.NullInt64) (db.Snippet, error) {
-	var boardSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		row, err := q.SetSnippetBoard(ctx, db.SetSnippetBoardParams{
 			BoardID:     boardID,
 			LastWriteID: lastWriteID,
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("set snippet board: %w", err)
+			return db.Snippet{}, fmt.Errorf("set snippet board: %w", err)
 		}
 
-		boardSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return boardSnippet, s.writeSnippet(ctx, snippetID, opBoardMove, actionFn)
+	return s.writeSnippet(ctx, snippetID, opBoardMove,
+		func(snip db.Snippet) bool { return snip.BoardID == boardID }, // idempotent: same board
+		actionFn)
 }
 
 // SetSnippetParent re-parents a snippet in the tree. Pass parentID as a
 // Valid sql.NullInt64 to set it, or an invalid one (zero value) to move
-// the snippet to root level.
+// the snippet to root level. Idempotent: re-parenting under the parent
+// already held is a no-op — so the cycle validator only runs on real changes.
 func (s *Store) SetSnippetParent(ctx context.Context, snippetID int64, parentID sql.NullInt64) (db.Snippet, error) {
-	var parentedSnippet db.Snippet
-
-	actionFn := func(q *db.Queries, lastWriteID int64) error {
+	actionFn := func(q *db.Queries, lastWriteID int64) (db.Snippet, error) {
 		if err := validateParentMove(ctx, q, snippetID, parentID); err != nil {
-			return err
+			return db.Snippet{}, err
 		}
 
 		row, err := q.SetSnippetParent(ctx, db.SetSnippetParentParams{
@@ -360,12 +400,13 @@ func (s *Store) SetSnippetParent(ctx context.Context, snippetID int64, parentID 
 			ID:          snippetID,
 		})
 		if err != nil {
-			return fmt.Errorf("set snippet parent: %w", err)
+			return db.Snippet{}, fmt.Errorf("set snippet parent: %w", err)
 		}
 
-		parentedSnippet = row
-		return nil
+		return row, nil
 	}
 
-	return parentedSnippet, s.writeSnippet(ctx, snippetID, opParentMove, actionFn)
+	return s.writeSnippet(ctx, snippetID, opParentMove,
+		func(snip db.Snippet) bool { return snip.ParentID == parentID }, // idempotent: same parent
+		actionFn)
 }

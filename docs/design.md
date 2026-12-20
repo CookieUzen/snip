@@ -1,7 +1,8 @@
 # Snip — design notes
 
 *The why. Vocabulary and philosophy only — mechanics live in the sibling docs
-(schema.md, invariants.md, stack.md, store.md). Last updated: schema v1.*
+(schema.md, invariants.md, stack.md, store.md). Last updated: schema v1 +
+create-idempotency filed under Deferred.*
 
 ## Core thesis
 
@@ -52,6 +53,20 @@ words here, the vocabulary itself is frozen.
   the store layer (see store.md build order).
 - Delete policy (invariant 7) — settled as archive-only; before the API.
 - Multi-user = user_id column + scoping (only if ever needed).
+- Create idempotency (idempotency keys) — after the store's no-op door,
+  create is the **only non-idempotent operation** left: a lost create
+  response retried mints a duplicate snippet (there is no "already holds"
+  to compare; every other op is idempotent via the `unchanged` predicates).
+  Fix: a client-supplied token per create-*intent*, checked in-tx before
+  insert — key found → return the existing row, no bump; key new → insert
+  with it, bump, commit. Preferred shape: a separate
+  `idempotency_keys(key TEXT PRIMARY KEY, snippet_id REFERENCES snippet,
+  created_at)` table, NOT a `client_key` column on snippet — GC then
+  deletes stale tokens without touching snippets (GC horizon must exceed
+  the worst-case retry window; after GC a late retry makes a benign
+  duplicate, fine under archive-only deletes). Client-minted primary keys
+  rejected: breaks "store owns ids" and turns id into client trust.
+  Settle + build when the API layer lands.
 - The client: SvelteKit PWA, three-page UI (Today / pile / Summary),
   task widget with swipe gestures, quick-add input. Designed when the
   backend is done.

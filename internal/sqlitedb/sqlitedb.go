@@ -12,7 +12,20 @@ import (
 )
 
 func ConnectDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path)
+	// _txlock=immediate: every BeginTx takes the SQLite write lock up front
+	// (BEGIN IMMEDIATE) instead of the default deferred BEGIN, which only
+	// grabs the lock at the first write statement. With deferred BEGIN, a
+	// read-then-write transaction (like the store's guarded door) can hit a
+	// stale-snapshot SQLITE_BUSY_SNAPSHOT if another writer commits in
+	// between — unrecoverable within the tx. With IMMEDIATE, writers queue
+	// on busy_timeout instead. SetMaxOpenConns(1) already serializes
+	// writers today, so this flag is about making the lock explicit rather
+	// than an accident of statement order — and about being ready if the
+	// connection count ever rises. See docs/store.md ("Idempotent
+	// setters", decision 3).
+	dsn := path + "?_txlock=immediate"
+
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
 	}
@@ -20,6 +33,7 @@ func ConnectDB(path string) (*sql.DB, error) {
 	for _, pragma := range []string{
 		"PRAGMA journal_mode = WAL;",
 		"PRAGMA foreign_keys = ON;",
+		"PRAGMA busy_timeout = 5000;", // queue for the write lock, don't error
 	} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()
